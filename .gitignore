@@ -1,0 +1,29 @@
+# Скомпилированные файлы
+target/
+*.class
+
+# JAR файлы
+*.jar
+
+# IDE файлы
+.idea/
+*.iml
+*.ipr
+*.iws
+.settings/
+.project
+.classpath
+.vscode/
+
+# Логи
+*.log
+
+# OS файлы
+.DS_Store
+Thumbs.db
+
+# Maven
+dependency-reduced-pom.xml
+
+# Javadoc (если не хочешь коммитить сгенерированную документацию)
+docs/javadoc/
