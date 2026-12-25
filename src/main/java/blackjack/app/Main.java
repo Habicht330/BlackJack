@@ -1,51 +1,68 @@
 package blackjack.app;
 
-import blackjack.engine.ActionType;
-import blackjack.engine.BlackjackEngine;
-import blackjack.engine.GameEvent;
-import blackjack.engine.GamePhase;
-import blackjack.engine.GameState;
-import blackjack.engine.TurnResult;
-import blackjack.model.Card;
-import blackjack.model.Hand;
-import blackjack.model.Player;
-import blackjack.model.Rank;
-import blackjack.model.Shoe;
-import blackjack.model.Suit;
-import blackjack.ui.ConsoleView;
+import blackjack.engine.TableRules;
+import blackjack.simulation.ParallelSimulator;
+import blackjack.simulation.RulesTournament;
+import blackjack.simulation.SimConfig;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Random;
+import java.util.Scanner;
 
 /**
- * Точка входа в приложение.
- * Демонстрирует воспроизводимую симуляцию: фиксированный seed
- * гарантирует, что каждый запуск даёт одинаковую партию.
+ * Точка входа: демо, миллион раздач (parallel vs sequential),
+ * турнир правил, счёт Хай-Лоу.
  */
 public class Main {
 
-    /**
-     * Запускает демонстрационную партию Блэкджека.
-     * @param args аргументы командной строки (не используются)
-     */
-    public static void main(String[] args) {
-        Random random = new Random(12345);
-        Shoe shoe = new Shoe(6, random);
+    /** @param args аргументы (не используются) */
+    public static void main(String[] args) throws Exception {
+        Scanner in = new Scanner(System.in);
+        int threads = Runtime.getRuntime().availableProcessors();
+        System.out.println("Доступно ядер: " + threads);
+        while (true) {
+            System.out.println("""
+                    
+                    1) Миллион раздач: пул потоков vs однопоточно
+                    2) Турнир правил стола (преимущество казино)
+                    3) Счёт Хай-Лоу: разброс ставок vs плоская ставка
+                    0) Выход""");
+            String c = in.nextLine().trim();
+            switch (c) {
+                case "1" -> million(threads);
+                case "2" -> tournament(threads);
+                case "3" -> counting(threads);
+                case "0" -> { return; }
+                default -> System.out.println("Неизвестный пункт");
+            }
+        }
+    }
 
-        List<Player> players = new ArrayList<>();
-        Player p1 = new Player("Alice", 1000, false);
-        Hand h1 = new Hand(100);
-        h1.addCard(new Card(Rank.ACE, Suit.SPADES));
-        h1.addCard(new Card(Rank.KING, Suit.HEARTS));
-        p1.addHand(h1);
-        players.add(p1);
+    private static void million(int threads) throws Exception {
+        SimConfig cfg = new SimConfig(1_000_000, threads, 42L, 50_000, TableRules.classic(), false, 10);
+        ParallelSimulator sim = new ParallelSimulator();
+        var par = sim.runParallel(cfg);
+        var seq = sim.runSequential(cfg);
+        System.out.printf("Параллельно (%d потоков): %d мс, edge=%.4f%%%n",
+                threads, par.millis(), par.stats().houseEdge() * 100);
+        System.out.printf("Однопоточно:            %d мс, edge=%.4f%%%n",
+                seq.millis(), seq.stats().houseEdge() * 100);
+        System.out.println("Статистики идентичны: " + par.stats().equals(seq.stats()));
+        System.out.printf("Ускорение: %.2fx%n", seq.millis() / (double) Math.max(1, par.millis()));
+    }
 
-        GameState state = new GameState(GamePhase.PLAYER_TURN, players, shoe, 0, 0);
-        BlackjackEngine engine = new BlackjackEngine();
-        ConsoleView view = new ConsoleView();
+    private static void tournament(int threads) throws Exception {
+        var results = new RulesTournament().run(250_000, threads, 42L);
+        System.out.printf("%-32s %12s %10s%n", "Правила", "Раздач", "Edge казино");
+        for (var e : results)
+            System.out.printf("%-32s %12d %9.4f%%%n",
+                    e.name(), e.stats().hands(), e.stats().houseEdge() * 100);
+    }
 
-        TurnResult result = engine.processAction(state, ActionType.STAND);
-        view.renderEvents(result.getEvents());
+    private static void counting(int threads) throws Exception {
+        ParallelSimulator sim = new ParallelSimulator();
+        var flat = sim.runParallel(new SimConfig(1_000_000, threads, 42L, 50_000, TableRules.classic(), false, 10));
+        var count = sim.runParallel(new SimConfig(1_000_000, threads, 42L, 50_000, TableRules.classic(), true, 10));
+        System.out.printf("Плоская ставка: edge казино %.4f%%%n", flat.stats().houseEdge() * 100);
+        System.out.printf("Хай-Лоу 1-8:    edge казино %.4f%% (отрицательный = преимущество игрока)%n",
+                count.stats().houseEdge() * 100);
     }
 }
