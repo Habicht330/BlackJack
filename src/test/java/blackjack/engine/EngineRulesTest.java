@@ -29,20 +29,48 @@ class EngineRulesTest {
 
     private Card c(Rank r) { return new Card(r, Suit.SPADES); }
 
+    private TableRules testRules() {
+        return new TableRules(1, false, BlackjackPayout.THREE_TO_TWO, true, true, 1.0);
+    }
+
+    private TableRules testRulesSixToFive() {
+        return new TableRules(1, false, BlackjackPayout.SIX_TO_FIVE, true, true, 1.0);
+    }
+
+    private TableRules testRulesH17() {
+        return new TableRules(1, true, BlackjackPayout.THREE_TO_TWO, true, true, 1.0);
+    }
+
+    private TableRules testRulesNoDas() {
+        return new TableRules(1, false, BlackjackPayout.THREE_TO_TWO, false, true, 1.0);
+    }
+
+    // Запасные карты (двойки) для хода дилера и действий игрока
+    private Card[] spare(int n) {
+        Card[] s = new Card[n];
+        for (int i = 0; i < n; i++) s[i] = c(Rank.TWO);
+        return s;
+    }
+
+    private Card[] concat(Card[] a, Card[] b) {
+        Card[] r = new Card[a.length + b.length];
+        System.arraycopy(a, 0, r, 0, a.length);
+        System.arraycopy(b, 0, r, a.length, b.length);
+        return r;
+    }
+
     @Test
     void blackjackPaysThreeToTwo() {
-        // После startRound игрок должен иметь A+K=21 (блэкджек)
-        // Порядок раздачи зависит от реализации движка
-        // Попробуем: Sim A, Sim K, Dealer 9, Dealer 7
-        Shoe shoe = stacked(c(Rank.ACE), c(Rank.KING), c(Rank.NINE), c(Rank.SEVEN));
-        GameState st = fresh(shoe, TableRules.classic());
+        // Sim=A+K=BJ, Dealer=9+7=16, запас для playDealer
+        Card[] order = concat(
+                new Card[]{c(Rank.ACE), c(Rank.NINE), c(Rank.KING), c(Rank.SEVEN)},
+                spare(8));
+        Shoe shoe = stacked(order);
+        GameState st = fresh(shoe, testRules());
         st = engine.startRound(st, Map.of("Sim", 10)).getNewState();
 
-        // Проверяем, что у игрока блэкджек
-        Hand playerHand = st.getPlayers().get(0).getHands().get(0);
-        assertTrue(playerHand.isBlackjack(), "Игрок должен иметь блэкджек");
+        assertTrue(st.getPlayers().get(0).getHands().get(0).isBlackjack());
 
-        // Если у игрока блэкджек, переходим к расчёту
         if (st.getPhase() == GamePhase.PLAYER_TURN) {
             st = engine.processAction(st, ActionType.STAND).getNewState();
         }
@@ -55,12 +83,14 @@ class EngineRulesTest {
 
     @Test
     void sixToFivePaysLess() {
-        Shoe shoe = stacked(c(Rank.ACE), c(Rank.KING), c(Rank.NINE), c(Rank.SEVEN));
-        GameState st = fresh(shoe, TableRules.sixToFive());
+        Card[] order = concat(
+                new Card[]{c(Rank.ACE), c(Rank.NINE), c(Rank.KING), c(Rank.SEVEN)},
+                spare(8));
+        Shoe shoe = stacked(order);
+        GameState st = fresh(shoe, testRulesSixToFive());
         st = engine.startRound(st, Map.of("Sim", 10)).getNewState();
 
-        Hand playerHand = st.getPlayers().get(0).getHands().get(0);
-        assertTrue(playerHand.isBlackjack());
+        assertTrue(st.getPlayers().get(0).getHands().get(0).isBlackjack());
 
         if (st.getPhase() == GamePhase.PLAYER_TURN) {
             st = engine.processAction(st, ActionType.STAND).getNewState();
@@ -74,8 +104,11 @@ class EngineRulesTest {
 
     @Test
     void surrenderRefundsHalf() {
-        Shoe shoe = stacked(c(Rank.TEN), c(Rank.SIX), c(Rank.NINE), c(Rank.SEVEN));
-        GameState st = fresh(shoe, TableRules.classic());
+        Card[] order = concat(
+                new Card[]{c(Rank.TEN), c(Rank.NINE), c(Rank.SIX), c(Rank.SEVEN)},
+                spare(4));
+        Shoe shoe = stacked(order);
+        GameState st = fresh(shoe, testRules());
         st = engine.startRound(st, Map.of("Sim", 10)).getNewState();
 
         if (st.getPhase() == GamePhase.PLAYER_TURN) {
@@ -90,18 +123,17 @@ class EngineRulesTest {
 
     @Test
     void dealerBJInsuresAndPushes() {
-        // Дилер должен получить A+K=21 (блэкджек)
-        Shoe shoe = stacked(c(Rank.KING), c(Rank.QUEEN), c(Rank.ACE), c(Rank.KING));
-        GameState st = fresh(shoe, TableRules.classic());
+        // Dealer=A+K=BJ, Sim=K+Q=20
+        Card[] order = concat(
+                new Card[]{c(Rank.KING), c(Rank.ACE), c(Rank.QUEEN), c(Rank.KING)},
+                spare(4));
+        Shoe shoe = stacked(order);
+        GameState st = fresh(shoe, testRules());
         st = engine.startRound(st, Map.of("Sim", 10)).getNewState();
 
-        // Проверяем фазу
-        System.out.println("Phase after startRound: " + st.getPhase());
-        System.out.println("Dealer cards: " + st.getPlayers().get(1).getHands().get(0).getCards());
+        assertEquals(GamePhase.INSURANCE, st.getPhase());
+        st = engine.processAction(st, ActionType.INSURANCE, 5).getNewState();
 
-        if (st.getPhase() == GamePhase.INSURANCE) {
-            st = engine.processAction(st, ActionType.INSURANCE, 5).getNewState();
-        }
         if (st.getPhase() == GamePhase.PLAYER_TURN) {
             st = engine.processAction(st, ActionType.STAND).getNewState();
         }
@@ -114,16 +146,17 @@ class EngineRulesTest {
 
     @Test
     void splitAcesGetOneCard() {
-        // Игрок должен получить A+A для сплита
-        Shoe shoe = stacked(c(Rank.ACE), c(Rank.ACE), c(Rank.NINE), c(Rank.SEVEN));
-        GameState st = fresh(shoe, TableRules.classic());
+        // Sim=A+A, Dealer=9+7, после сплита по карте на руку
+        Card[] order = concat(
+                new Card[]{c(Rank.ACE), c(Rank.NINE), c(Rank.ACE), c(Rank.SEVEN)},
+                spare(8));
+        Shoe shoe = stacked(order);
+        GameState st = fresh(shoe, testRules());
         st = engine.startRound(st, Map.of("Sim", 10)).getNewState();
 
-        Hand playerHand = st.getPlayers().get(0).getHands().get(0);
-        System.out.println("Player cards before split: " + playerHand.getCards());
-        System.out.println("Can split: " + playerHand.canSplit());
+        assertTrue(st.getPlayers().get(0).getHands().get(0).canSplit());
 
-        if (playerHand.canSplit() && st.getPhase() == GamePhase.PLAYER_TURN) {
+        if (st.getPhase() == GamePhase.PLAYER_TURN) {
             st = engine.processAction(st, ActionType.SPLIT).getNewState();
             assertEquals(2, st.getPlayers().get(0).getHands().size());
         }
@@ -131,24 +164,31 @@ class EngineRulesTest {
 
     @Test
     void dasDisabledThrows() {
-        Shoe shoe = stacked(c(Rank.EIGHT), c(Rank.EIGHT), c(Rank.NINE), c(Rank.SEVEN));
-        TableRules noDas = new TableRules(6, false, BlackjackPayout.THREE_TO_TWO, false, true, 0.75);
-        GameState st = fresh(shoe, noDas);
+        // Sim=8+8, Dealer=9+7, после сплита попытка дабла
+        Card[] order = concat(
+                new Card[]{c(Rank.EIGHT), c(Rank.NINE), c(Rank.EIGHT), c(Rank.SEVEN)},
+                spare(8));
+        Shoe shoe = stacked(order);
+        GameState st = fresh(shoe, testRulesNoDas());
         st = engine.startRound(st, Map.of("Sim", 10)).getNewState();
 
         Hand playerHand = st.getPlayers().get(0).getHands().get(0);
         if (playerHand.canSplit() && st.getPhase() == GamePhase.PLAYER_TURN) {
             st = engine.processAction(st, ActionType.SPLIT).getNewState();
             GameState fin = st;
-            assertThrows(InvalidMoveException.class, () -> engine.processAction(fin, ActionType.DOUBLE_DOWN));
+            assertThrows(InvalidMoveException.class,
+                    () -> engine.processAction(fin, ActionType.DOUBLE_DOWN));
         }
     }
 
     @Test
     void dealerHitsSoft17UnderH17() {
-        // Дилер: A+6=17 (мягкие), H17 → добор
-        Shoe shoe = stacked(c(Rank.TEN), c(Rank.EIGHT), c(Rank.ACE), c(Rank.SIX));
-        GameState st = fresh(shoe, TableRules.h17());
+        // Dealer=A+6=soft17, Sim=10+8=18, дилер добирает 1 карту
+        Card[] order = concat(
+                new Card[]{c(Rank.TEN), c(Rank.ACE), c(Rank.EIGHT), c(Rank.SIX)},
+                spare(8));
+        Shoe shoe = stacked(order);
+        GameState st = fresh(shoe, testRulesH17());
         st = engine.startRound(st, Map.of("Sim", 10)).getNewState();
 
         if (st.getPhase() == GamePhase.PLAYER_TURN) {
@@ -162,8 +202,11 @@ class EngineRulesTest {
 
     @Test
     void dealerStandsSoft17UnderS17() {
-        Shoe shoe = stacked(c(Rank.TEN), c(Rank.EIGHT), c(Rank.ACE), c(Rank.SIX));
-        GameState st = fresh(shoe, TableRules.classic());
+        Card[] order = concat(
+                new Card[]{c(Rank.TEN), c(Rank.ACE), c(Rank.EIGHT), c(Rank.SIX)},
+                spare(4));
+        Shoe shoe = stacked(order);
+        GameState st = fresh(shoe, testRules());
         st = engine.startRound(st, Map.of("Sim", 10)).getNewState();
 
         if (st.getPhase() == GamePhase.PLAYER_TURN) {
